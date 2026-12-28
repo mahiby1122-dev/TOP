@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NBH Admin</title>
+<link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0;font-family:'Hind Siliguri',sans-serif}
+body{background:#eff7fd;color:#131a2e;max-width:760px;margin:auto;padding:14px}
+
+.card{background:#fff;border-radius:22px;border:1px solid #e8ebf3;border-bottom:4px solid #dfe3ef;padding:16px;margin-bottom:12px;overflow-wrap:anywhere}
+
+input,select,textarea{width:100%;padding:11px;border-radius:12px;border:1.5px solid #dbe0ec;margin:4px 0 10px;font-size:15px}
+input[type=checkbox]{width:auto;margin-right:8px}
+button{background:linear-gradient(145deg,#ff9a1f,#f57200);color:#fff;border:0;border-bottom:3px solid #b85a00;border-radius:30px;padding:9px 18px;font-weight:700;margin:3px;cursor:pointer}
+button:active{transform:scale(.96)}
+.red{background:#dc2626;border-color:#991b1b}
+.gray{background:#4a5272;border-color:#131a2e}
+
+nav{display:flex;overflow-x:auto;position:sticky;top:0;background:#eff7fd;padding:8px 0;z-index:5}
+nav button{white-space:nowrap;background:#fff;color:#4a5272;border-color:#dfe3ef}
+nav .on{background:#ff7f00;color:#fff;border-color:#b85a00}
+
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.stats .card{border-left:6px solid #ff7f00;margin:0}
+.stats b{display:block;font-size:28px}
+
+h2{margin:8px 0 12px;color:#12365c}
+footer{text-align:center;color:#67718a;font-size:13px;margin-top:24px}
+
+body{padding:12px 12px 100px}
+nav{position:fixed;top:auto;bottom:0;left:0;right:0;background:#fff;box-shadow:0 -4px 18px #16204022;padding:8px 8px calc(8px + env(safe-area-inset-bottom))}
+input,select,button{min-height:44px}
+input[type=checkbox]{min-height:0}
+summary{min-height:30px;cursor:pointer}
+@media(max-width:360px){.stats b{font-size:21px}}
+</style>
+</head>
+<body>
+
+<div id="app"></div>
+<footer>All Copyright © reserved NEXTBUILD HUB</footer>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script>
+/* Firebase Realtime Database config */
+const FB = {
+  apiKey: "AIzaSyCAq8GaWgBkiXyH0SPo-5x565tFept3ykM",
+  authDomain: "acebo-13bc7.firebaseapp.com",
+  databaseURL: "https://acebo-13bc7-default-rtdb.firebaseio.com",
+  projectId: "acebo-13bc7",
+  storageBucket: "acebo-13bc7.firebasestorage.app",
+  messagingSenderId: "50304086098",
+  appId: "1:50304086098:web:76f7bfd458340f8905af8b"
+};
+
+/* ===== Admin PIN ===== */
+const ADMIN_PIN = "NBH01";
+
+let db;
+let tab = "dash", edit = "", find = "", ok = false, flt = "all", who = "";
+
+let D = {
+  config: {},
+  costs: {},
+  codes: {},
+  users: {},
+  orders: {},
+  deposits: {}
+};
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
+const get = p => p.split("/").reduce((o, k) => o?.[k], D);
+const L = o => Object.entries(o || {}).map(([id, v]) => ({ id, ...v }));
+const flat = k => Object.entries(D[k] || {}).flatMap(([u, x]) => L(x).map(v => ({ ...v, u }))).sort((a, b) => b.time - a.time);
+
+function local(p, v) {
+  const k = p.split("/"), last = k.pop();
+  let o = D;
+  k.forEach(x => o = o[x] ??= ({}));
+  v === null ? delete o[last] : o[last] = v;
+}
+
+async function put(p, v) {
+  await db.ref(p).set(v);
+}
+
+async function tx(p, fn) {
+  return (await db.ref(p).transaction(v => fn(v))).committed;
+}
+
+const claim = (p, to) => tx(p + "/status", v => v === null ? v : v === "pending" ? to : undefined);
+
+/* Content forms: [key,label,type] */
+const F = {
+  themes: ["ক্যাটাগরি থিম", [["name", "থিম নাম"]]],
+  cats: ["ক্যাটাগরি", [["name", "নাম"], ["img", "ইমেজ URL"], ["badge", "ব্যাজ (AUTO/OFFER)"], ["theme", "থিম", "themes"]]],
+  products: ["প্রোডাক্ট", [["name", "ডায়মন্ড / প্যাকেজ নাম"], ["price", "দাম (TK)", "number"], ["cost", "কেনা দাম (লাভ হিসাবের জন্য)", "number"], ["cat", "ক্যাটাগরি", "cats"], ["out", "Stock Out", "checkbox"]]],
+  flash: ["ফ্ল্যাশ সেল", [["name", "প্যাকেজ নাম"], ["price", "অফার দাম", "number"], ["old", "আগের দাম", "number"], ["cost", "কেনা দাম", "number"], ["cat", "ক্যাটাগরি", "cats"], ["end", "শেষ সময়", "datetime-local"], ["out", "Stock Out", "checkbox"]]],
+  slides: ["স্লাইডার", [["img", "ইমেজ URL"], ["link", "ডাইরেক্ট লিংক"], ["title", "লেখা (ছবি না থাকলে)"]]],
+  sites: ["Other Site বাটন", [["name", "নাম"], ["link", "লিংক"]]],
+  leaders: ["লিডারবোর্ড", [["name", "নাম"], ["pts", "পয়েন্ট", "number"]]]
+};
+
+const S = [
+  ["appName", "App / Web নাম"],
+  ["logo1", "লোগো URL"],
+  ["maintenance", "Maintenance mode চালু (on লিখুন)"],
+  ["social/facebook", "Facebook লিংক"],
+  ["social/youtube", "YouTube লিংক"],
+  ["social/instagram", "Instagram লিংক"],
+  ["popup/img", "পপআপ ইমেজ URL"],
+  ["popup/text", "পপআপ নোটিশ"],
+  ["notice/text", "হোম নোটিশ"],
+  ["notice/color", "নোটিশ কালার", "color"],
+  ["support/wa", "WhatsApp লিংক"],
+  ["support/tg", "Telegram লিংক"],
+  ["support/channel", "চ্যানেল / গ্রুপ লিংক"],
+  ["pay/bkash", "bKash নম্বর"],
+  ["pay/nagad", "Nagad নম্বর"],
+  ["pay/rocket", "Rocket নম্বর"],
+  ["min", "মিনিমাম অ্যাড মানি", "number"],
+  ["tutorial", "টিউটোরিয়াল ভিডিও লিংক"],
+  ["nameApi", "Name Checker API URL (শেষে UID বসবে)"]
+];
+
+const field = ([k, label, type = "text"], v) => {
+  if (F[type]) return `<label>${label}<select id="f_${k}">${L(D.config[type]).map(o => `<option value="${esc(o.id)}" ${o.id === v ? "selected" : ""}>${esc(o.name)}</option>`).join("")}</select></label>`;
+  if (type === "checkbox") return `<label><input id="f_${k}" type="checkbox" ${v ? "checked" : ""}>${label}</label><br>`;
+  if (type === "datetime-local" && v) v = new Date(v - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 16);
+  return `<label>${label}<input id="f_${k}" type="${type}" value="${esc(v ?? (type === "color" ? "#131a2e" : ""))}"></label>`;
+};
+
+const btn = (t, fn, a = "", b = "", c = "") =>
+  `<button class="${c}" data-a="${esc(a)}" data-b="${esc(b)}" onclick="${fn}(this.dataset.a,this.dataset.b)">${t}</button>`;
+
+const reqs = (kind, list) => list.map(x => `
+  <div class="card">
+    <b>${esc(kind === "orders" ? x.type : "৳" + x.amount + " " + x.gate)}</b> — ${esc(x.status)}<br>
+    ${esc(D.users[x.u]?.name || x.u)}<br>
+    ${kind === "orders" ? `Player UID: ${esc(x.uid)} | ৳${esc(x.price)}` : `TrxID: ${esc(x.trx)}`}<br>
+    <small>${esc(new Date(x.time).toLocaleString("en-GB"))} | ID: ${esc(x.id)}</small><br>
+    ${x.status === "pending"
+      ? btn("Approve", kind === "orders" ? "okOrder" : "okDep", x.u, x.id) +
+        btn("Reject", kind === "orders" ? "noOrder" : "noDep", x.u, x.id, "red")
+      : ""}
+  </div>
+`).join("") || '<div class="card">কিছু নেই</div>';
+
+const match = x => flt === "all" || x.status === flt;
+const chips = () => `<div>${
+  [["all", "All"], ["pending", "Pending"], ["approved", "Approved"], ["rejected", "Rejected"]]
+    .map(c => btn(c[1], "setF", c[0], "", flt === c[0] ? "" : "gray"))
+    .join("")
+}</div>`;
+
+const filtered = k => chips() + reqs(k, flat(k).filter(match));
+
+function setF(f) { flt = f; render(); }
+function view(u) { who = u; flt = "all"; render(); }
+
+function csv() {
+  const q = v => '"' + String(v ?? "").replace(/^[=+@-]/, "'$&").replace(/"/g, '""') + '"';
+  const rows = [
+    ["ID", "Date", "User", "UID", "Package", "Price", "Status"],
+    ...flat("orders").map(o => [o.id, new Date(o.time).toISOString(), D.users[o.u]?.name, o.uid, o.type, o.price, o.status])
+  ];
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\ufeff" + rows.map(r => r.map(q).join(",")).join("\n")], { type: "text/csv" }));
+  a.download = "orders.csv";
+  a.click();
+}
+
+const V = {
+  dash() {
+    const o = flat("orders"), d = flat("deposits"), u = L(D.users);
+    const today = t => new Date(t).toDateString() === new Date().toDateString();
+    const n = (a, st) => a.filter(x => x.status === st).length;
+    const done = o.filter(x => x.status === "approved" && today(x.doneAt));
+    const sum = k => done.reduce((t, x) => t + Number(x[k] || 0), 0);
+    const loads = u.map(x => +x.loadMs).filter(x => x > 0);
+    const closed = n(o, "approved") + n(o, "rejected");
+
+    return `<h2>Dashboard</h2>
+      <div class="stats">
+        ${[
+          ["Daily User", u.filter(x => today(x.lastSeen)).length],
+          ["New User", u.filter(x => today(x.created)).length],
+          ["Today Revenue", sum("price") + " TK"],
+          ["Today Profit", sum("profit") + " TK"],
+          ["Total User", u.length],
+          ["Pending Order", n(o, "pending")],
+          ["Complete Order", n(o, "approved")],
+          ["Pending Add Money", n(d, "pending")],
+          ["Complete Add Money", n(d, "approved")]
+        ].map(x => `<div class="card">${x[0]}<b>${x[1]}</b></div>`).join("")}
+      </div>
+      <div class="card" style="margin-top:12px">
+        <h2>App Performance</h2>
+        গড় লোড টাইম: <b>${loads.length ? (loads.reduce((a, b) => a + b, 0) / loads.length / 1000).toFixed(1) + " সেকেন্ড" : "ডেটা নেই"}</b><br>
+        অর্ডার সফলতার হার: <b>${closed ? Math.round(n(o, "approved") / closed * 100) + "%" : "ডেটা নেই"}</b>
+      </div>
+      ${btn("Export Orders CSV", "csv")}`;
+  },
+
+  orders: () => filtered("orders"),
+  deposits: () => filtered("deposits"),
+
+  users() {
+    const q = find.toLowerCase();
+    const x = who && D.users[who];
+
+    if (x) {
+      const mine = k => flat(k).filter(v => v.u === who);
+      return `
+        ${btn("Back", "view", "", "", "gray")}
+        <div class="card">
+          <h2>${esc(x.name)}</h2>
+          ${esc(x.email)}<br>
+          PIN: ${esc(x.pin)} | Balance: ৳${+x.balance || 0}<br>
+          ${x.banned ? "Banned" : "Active"}<br>
+          ${btn("Edit", "editUser", who)}
+          ${btn(x.banned ? "Unban" : "Ban", "ban", who, "", "red")}
+        </div>
+        ${chips()}
+        <h2>Orders</h2>
+        ${reqs("orders", mine("orders").filter(match))}
+        <h2>Add Money</h2>
+        ${reqs("deposits", mine("deposits").filter(match))}
+      `;
+    }
+
+    return `<div class="card">
+      <input id="q" placeholder="Support PIN / Gmail / নাম" value="${esc(find)}">
+      ${btn("Search", "search")}
+    </div>` + L(D.users)
+      .filter(u => !q || [u.pin, u.email, u.name].some(v => String(v || "").toLowerCase().includes(q)))
+      .map(u => `
+        <div class="card">
+          <b>${esc(u.name)}</b> ${u.banned ? "(Banned)" : ""}<br>
+          ${esc(u.email)}<br>
+          PIN: ${esc(u.pin)} | Balance: ৳${+u.balance || 0}<br>
+          Orders: ${L(D.orders[u.id]).length}<br>
+          ${btn("View", "view", u.id)}
+          ${btn("Edit", "editUser", u.id)}
+          ${btn(u.banned ? "Unban" : "Ban", "ban", u.id, "", "red")}
+        </div>
+      `).join("");
+  },
+
+  content() {
+    const [kind, id] = edit.split("|");
+    return Object.entries(F).map(([k, [title, fields]]) => {
+      const cur = kind === k ? { ...D.config[k]?.[id], cost: D.costs[id] } : {};
+      return `
+        <details class="card" ${kind === k ? "open" : ""}>
+          <summary><b>${title}</b> (${L(D.config[k]).length})</summary><br>
+          ${kind === k || !kind
+            ? fields.map(f => field(f, cur[f[0]])).join("").replace(/id="f_/g, `id="${k}_f_`)
+            : fields.map(f => field(f)).join("").replace(/id="f_/g, `id="${k}_f_`)}
+          ${btn(kind === k && id ? "Update" : "Add", "saveItem", k)}
+          ${kind === k ? btn("Cancel", "pick", "", "", "gray") : ""}
+          ${L(D.config[k]).map(x => `
+            <div style="border-top:1px solid #eee;padding:8px 0">
+              ${esc(x.name || x.title || x.img)} ${x.price ? "— ৳" + esc(x.price) : ""}<br>
+              ${btn("Edit", "pick", k, x.id)}
+              ${btn("Delete", "del", k, x.id, "red")}
+            </div>
+          `).join("")}
+        </details>
+      `;
+    }).join("");
+  },
+
+  settings: () => `<div class="card">
+    ${S.map(([k, l, t]) => field([k.replace("/", "_"), l, t], get("config/" + k))).join("")}
+    ${btn("Save All", "saveSet")}
+  </div>`
+};
+
+function render() {
+  if (!ok) return $("#app").innerHTML = `
+    <div class="card" style="margin-top:60px">
+      <h2>NBH Admin</h2>
+      <p>Admin PIN দিন</p>
+      <input id="pin" type="password" maxlength="5" placeholder="PIN">
+      ${btn("Unlock", "unlock")}
+    </div>`;
+
+  $("#app").innerHTML = `
+    <nav>
+      ${[["dash", "Dashboard"], ["orders", "Orders"], ["deposits", "Add Money"], ["users", "Users"], ["content", "Content"], ["settings", "Settings"]]
+        .map(t => btn(t[1], "go", t[0], "", tab === t[0] ? "on" : ""))
+        .join("")}
+      ${btn("Logout", "out", "", "", "gray")}
+    </nav>
+    ${V[tab]()}
+  `;
+}
+
+function go(t) { who = ""; flt = "all"; tab = t; edit = ""; render(); }
+function pick(k, id) { edit = k ? k + "|" + id : ""; render(); }
+function search() { find = $("#q").value.trim(); render(); }
+
+function unlock() {
+  const v = $("#pin").value;
+  if (v !== ADMIN_PIN) return alert("ভুল PIN");
+
+  ok = true;
+  Object.keys(D).forEach(k => {
+    D[k] = {};
+    db.ref(k).on("value", s => {
+      D[k] = s.val() || {};
+      if (!/INPUT|SELECT/.test(document.activeElement.tagName)) render();
+    });
+  });
+  render();
+}
+
+function out() {
+  ok = false;
+  location.reload();
+}
+
+async function saveItem(k) {
+  const id = edit.startsWith(k + "|") && edit.split("|")[1] || k[0] + Date.now();
+  const o = {};
+  for (const [key, , type] of F[k][1]) {
+    const el = $(`#${k}_f_${key}`);
+    o[key] = type === "checkbox" ? el.checked
+      : type === "number" ? Number(el.value)
+      : type === "datetime-local" ? new Date(el.value).getTime()
+      : el.value.trim();
+  }
+  if (("name" in o && !o.name) || ("price" in o && !(o.price > 0)) || ("end" in o && !o.end) || ("cat" in o && !o.cat))
+    return alert("সব দরকারি ঘর পূরণ করুন");
+
+  const cost = o.cost;
+  delete o.cost;
+  edit = "";
+  if (cost !== undefined) await put("costs/" + id, cost);
+  await put(`config/${k}/${id}`, o);
+}
+
+async function del(k, id) { if (confirm("Delete করবেন?")) await put(`config/${k}/${id}`, null); }
+
+async function saveSet() {
+  const vals = S.map(([k, , t]) => {
+    const v = $("#f_" + k.replace("/", "_")).value.trim();
+    return [k, t === "number" ? Number(v) : v];
+  });
+  for (const [k, v] of vals) await put("config/" + k, v);
+  alert("Saved");
+}
+
+async function okOrder(u, id) {
+  const p = `orders/${u}/${id}`, o = { ...get(p) };
+  const item = { ...D.config.products, ...D.config.flash }[o.product];
+  const price = Number(o.price);
+
+  if (!item || item.name !== o.type || price !== Number(item.price))
+    return alert("দাম বা প্যাকেজ মিলছে না, Reject করুন");
+  if (D.users[u]?.banned) return alert("ইউজার banned");
+
+  const code = prompt("Unipin code থাকলে দিন, না থাকলে খালি রাখুন", "");
+  if (code === null) return;
+
+  if (!await claim(p, "processing")) return;
+
+  if (!await tx(`users/${u}/balance`, v => (v || 0) >= price ? (v || 0) - price : undefined)) {
+    await put(p + "/status", "pending");
+    return alert("ব্যালেন্স যথেষ্ট না");
+  }
+
+  await put(p + "/status", "approved");
+  await put(p + "/doneAt", Date.now());
+  await put(p + "/profit", price - Number(D.costs[o.product] ?? price));
+  if (code) await put(`codes/${u}/${id}`, { name: o.type, code });
+  await put("config/recent/" + id, { name: D.users[u]?.name || "User", item: o.type, price });
+  const old = Object.keys(D.config.recent || {});
+  if (old.length > 10) await put("config/recent/" + old[0], null);
+}
+
+async function noOrder(u, id) { await claim(`orders/${u}/${id}`, "rejected"); }
+
+async function okDep(u, id) {
+  const p = `deposits/${u}/${id}`, d = get(p), amt = Number(d.amount);
+  if (!(amt > 0)) return alert("ভুল amount");
+  if (flat("deposits").some(x => x.id !== id && x.status === "approved" && x.trx === d.trx))
+    return alert("এই TrxID আগে ব্যবহার হয়েছে");
+  if (!confirm(`আপনার ${d.gate} এ ৳${amt}, TrxID ${d.trx} এসেছে কিনা মিলিয়েছেন?`)) return;
+  if (await claim(p, "approved")) await tx(`users/${u}/balance`, v => (v || 0) + amt);
+}
+
+async function noDep(u, id) { await claim(`deposits/${u}/${id}`, "rejected"); }
+
+async function editUser(u) {
+  const name = prompt("নাম", D.users[u].name);
+  if (name === null) return;
+  const b = prompt("Balance", D.users[u].balance || 0);
+  if (b === null || !(Number(b) >= 0)) return;
+  if (name.trim()) await put(`users/${u}/name`, name.trim());
+  await put(`users/${u}/balance`, Number(b));
+}
+
+async function ban(u) { await put(`users/${u}/banned`, !D.users[u].banned); }
+
+firebase.initializeApp(FB);
+db = firebase.database();
+
+render();
+</script>
+</body>
+</html>
